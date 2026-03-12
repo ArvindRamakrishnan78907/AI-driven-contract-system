@@ -117,7 +117,62 @@ SAMPLES = {
 
 def load_preset(choice):
     spec = SAMPLES.get(choice, list(SAMPLES.values())[0])
-    return yaml.dump(spec, default_flow_style=False, sort_keys=False)
+    return yaml.dump(spec, default_flow_style=False, sort_keys=False), gr.update(value="")
+
+def validate_and_preview(file_obj):
+    """Called when user uploads a file. Returns (spec_text, validation_msg)."""
+    if file_obj is None:
+        return "", gr.update(value="", visible=False)
+
+    path = file_obj if isinstance(file_obj, str) else file_obj.name
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        # Parse
+        ext = os.path.splitext(path)[-1].lower()
+        if ext == '.json' or content.strip().startswith('{'):
+            parsed = json.loads(content)
+            display = yaml.dump(parsed, default_flow_style=False, sort_keys=False)
+            fmt = 'JSON'
+        else:
+            parsed = yaml.safe_load(content)
+            display = content  # keep original YAML formatting
+            fmt = 'YAML'
+
+        # Validate required OAS fields
+        errors = []
+        if 'openapi' not in parsed:
+            errors.append('Missing `openapi` version field')
+        if 'info' not in parsed:
+            errors.append('Missing `info` object')
+        if 'paths' not in parsed:
+            errors.append('Missing `paths` object')
+
+        endpoint_count = len(parsed.get('paths', {}))
+        schema_count = len(parsed.get('components', {}).get('schemas', {}))
+
+        if errors:
+            status = (
+                f"⚠️ **Loaded ({fmt})** — {len(errors)} validation issue(s) found:\n\n"
+                + '\n'.join(f'- {e}' for e in errors)
+                + '\n\nYou can still run evolution — agents will try to fix these issues.'
+            )
+        else:
+            status = (
+                f"✅ **Valid OpenAPI 3.0 spec loaded ({fmt})**\n\n"
+                f"- 🛣️ **{endpoint_count}** path(s) found\n"
+                f"- 🧩 **{schema_count}** schema(s) found\n"
+                f"- Ready for evolution!"
+            )
+
+        return display, gr.update(value=status, visible=True)
+
+    except Exception as e:
+        return "", gr.update(
+            value=f"❌ **Failed to parse file**\n\n```\n{str(e)}\n```\n\nPlease upload a valid .json or .yaml file.",
+            visible=True
+        )
 
 def draw_fitness_chart(fitness_history):
     if not fitness_history:
@@ -250,10 +305,25 @@ with gr.Blocks(
                 gr.Markdown("Pick a preset or paste / upload your own OpenAPI spec (JSON or YAML).")
                 preset_dd = gr.Dropdown(choices=list(SAMPLES.keys()), value=list(SAMPLES.keys())[0], label="📋 Quick-Start Preset")
                 load_btn = gr.Button("Load Preset →", variant="secondary", size="sm")
-                text_input = gr.Code(label="OpenAPI Spec (editable)", language="yaml", lines=16,
-                                     value=load_preset(list(SAMPLES.keys())[0]))
-                file_input = gr.File(label="Or Upload File (.json / .yaml / .yml)",
-                                     file_types=[".json", ".yaml", ".yml"])
+
+                with gr.Tabs():
+                    with gr.Tab("📋 Quick Preset"):
+                        text_input = gr.Code(label="OpenAPI Spec (editable)", language="yaml", lines=16,
+                                             value=load_preset(list(SAMPLES.keys())[0])[0])
+
+                    with gr.Tab("📁 Upload File"):
+                        file_input = gr.File(
+                            label="Drop or click to upload your OpenAPI spec (.json / .yaml / .yml)",
+                            file_types=[".json", ".yaml", ".yml"]
+                        )
+                        upload_status = gr.Markdown(
+                            value="",
+                            visible=False,
+                            label="Upload Status"
+                        )
+                        gr.Markdown(
+                            "*After upload, switch back to the **📋 Quick Preset** tab to see and edit your spec before running evolution.*",
+                        )
 
             with gr.Group(elem_classes="glass-card"):
                 gr.HTML('<div class="step-badge"><div class="step-num">2</div><b style="color:#e2e8f0">Start Evolution</b></div>')
@@ -284,7 +354,8 @@ with gr.Blocks(
                 gr.Markdown("Your optimized YAML is auto-saved in `exports/`. Click below to download.")
                 download_btn = gr.File(label="⬇️ Download Optimized YAML", interactive=False)
 
-    load_btn.click(fn=load_preset, inputs=preset_dd, outputs=text_input)
+    load_btn.click(fn=load_preset, inputs=preset_dd, outputs=[text_input, upload_status])
+    file_input.change(fn=validate_and_preview, inputs=file_input, outputs=[text_input, upload_status])
     start_btn.click(fn=evolve_ui, inputs=[text_input, file_input],
                     outputs=[log_out, plot_out, download_btn, spec_preview])
 
