@@ -19,6 +19,17 @@ def load_spec(state: GraphState):
     """Initial node."""
     return {"generation": 0, "patches": [], "debate_history": [], "probe_results": [], "fitness_history": [], "cycle_outputs": []}
 
+def validate_spec(spec: Dict[str, Any]) -> List[str]:
+    """Basic OAS 3.0 validation."""
+    errors = []
+    if "openapi" not in spec:
+        errors.append("Missing 'openapi' version field.")
+    if "info" not in spec:
+        errors.append("Missing 'info' object.")
+    if "paths" not in spec:
+        errors.append("Missing 'paths' object.")
+    return errors
+
 def mutate_and_debate(state: GraphState):
     """Get a proposal and debate it."""
     spec = state["current_spec"]
@@ -28,6 +39,19 @@ def mutate_and_debate(state: GraphState):
     consumer_res = consumer_agent(spec, proposal)
     oracle_res = oracle_agent(spec, proposal)
     
+    # Try applying the patch in a sandbox first
+    tentative_spec = apply_patch(spec, proposal.patch)
+    val_errors = validate_spec(tentative_spec)
+    
+    raw_responses = (
+        f"<details>\n<summary>🔍 Raw Agent Responses (JSON)</summary>\n\n"
+        f"**Mutator:**\n```json\n{json.dumps(proposal.model_dump(), indent=2)}\n```\n\n"
+        f"**Provider:**\n```json\n{json.dumps(provider_res.model_dump(), indent=2)}\n```\n\n"
+        f"**Consumer:**\n```json\n{json.dumps(consumer_res.model_dump(), indent=2)}\n```\n\n"
+        f"**Oracle:**\n```json\n{json.dumps(oracle_res.model_dump(), indent=2)}\n```\n"
+        f"</details>"
+    )
+    
     debate_summary = (
         f"### 🎯 Proposal: {proposal.patch.op} {proposal.patch.path}\n"
         f"**Value:** `{proposal.patch.value}`\n\n"
@@ -36,19 +60,22 @@ def mutate_and_debate(state: GraphState):
         f"| :--- | :--- | :--- |\n"
         f"| 🏗️ Provider | {'✅' if provider_res.approval_vote else '❌'} | {provider_res.opinion} |\n"
         f"| 👤 Consumer | {'✅' if consumer_res.approval_vote else '❌'} | {consumer_res.opinion} (Score: {consumer_res.usability_score}) |\n"
-        f"| ⚖️ Oracle | {'✅' if oracle_res.approval_vote else '❌'} | {oracle_res.opinion} |"
+        f"| ⚖️ Oracle | {'✅' if oracle_res.approval_vote else '❌'} | {oracle_res.opinion} |\n\n"
+        f"{raw_responses}\n\n"
     )
     
-    # Simple majority or absolute veto? Let's say if Oracle says False = immediate reject.
-    # Otherwise Provider + Consumer must have at least 1 True, or we just trust the fitness function!
-    # Let's apply if Oracle is True.
-    approved = oracle_res.approval_vote
+    if val_errors:
+        debate_summary += f"> [!WARNING]\n> **OAS Validation Failed:** {', '.join(val_errors)}\n\n"
+        approved = False
+    else:
+        debate_summary += "> [!NOTE]\n> **OAS Validation Passed** ✅\n\n"
+        approved = oracle_res.approval_vote
     
     new_spec = spec
     new_patches = list(state.get("patches", []))
     
     if approved:
-        new_spec = apply_patch(spec, proposal.patch)
+        new_spec = tentative_spec
         new_patches.append(proposal.patch.model_dump())
         
     hist = list(state.get("debate_history", []))
