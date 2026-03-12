@@ -1583,6 +1583,217 @@ def validate_and_preview(file_obj):
             visible=True
         )
 
+def generate_docs_html(spec_text_or_dict) -> str:
+    """Convert an OpenAPI spec (YAML string or dict) into rich HTML documentation."""
+    try:
+        if isinstance(spec_text_or_dict, str):
+            txt = spec_text_or_dict.strip()
+            if not txt:
+                return "<p style='color:#94a3b8;padding:20px'>No spec loaded yet. Load a preset or upload a file.</p>"
+            spec = json.loads(txt) if txt.startswith('{') else yaml.safe_load(txt)
+        else:
+            spec = spec_text_or_dict
+        if not spec or not isinstance(spec, dict):
+            return "<p style='color:#f87171;padding:20px'>Could not parse specification.</p>"
+    except Exception as e:
+        return f"<p style='color:#f87171;padding:20px'>Parse error: {e}</p>"
+
+    info = spec.get('info', {})
+    servers = spec.get('servers', [])
+    paths = spec.get('paths', {})
+    schemas = spec.get('components', {}).get('schemas', {})
+    security_schemes = spec.get('components', {}).get('securitySchemes', {})
+    tags_desc = {t['name']: t.get('description', '') for t in spec.get('tags', []) if 'name' in t}
+
+    METHOD_COLORS = {
+        'get':    ('#22c55e', '#052e16'), 'post':   ('#3b82f6', '#0c1a3a'),
+        'put':    ('#f59e0b', '#1c0a00'), 'patch':  ('#a78bfa', '#1e0a3c'),
+        'delete': ('#ef4444', '#1c0a0a'), 'options': ('#94a3b8', '#0f1623'),
+    }
+
+    def esc(s): return str(s).replace('<', '&lt;').replace('>', '&gt;') if s else ''
+    def fmt_schema(s, depth=0):
+        if not isinstance(s, dict): return esc(str(s))
+        out = []
+        stype = s.get('type', 'object')
+        if '$ref' in s:
+            ref = s['$ref'].split('/')[-1]
+            out.append(f"<a href='#schema-{ref}' style='color:#a78bfa'>&#36;ref: {esc(ref)}</a>")
+        elif stype == 'array':
+            items = s.get('items', {})
+            out.append(f"array of {fmt_schema(items, depth)}")
+        elif stype == 'object':
+            props = s.get('properties', {})
+            if props:
+                out.append('<span style="color:#64748b">{</span>')
+                for pk, pv in props.items():
+                    req = pk in s.get('required', [])
+                    req_badge = "<span style='color:#f59e0b;font-size:0.7rem;margin-left:4px'>required</span>" if req else ""
+                    out.append(f"<div style='margin-left:16px;margin-top:2px'>"
+                               f"<span style='color:#7dd3fc'>{esc(pk)}</span>{req_badge}: "
+                               f"<span style='color:#94a3b8'>{fmt_schema(pv, depth+1)}</span></div>")
+                out.append('<span style="color:#64748b">}</span>')
+            else:
+                out.append('<span style="color:#94a3b8">object</span>')
+        else:
+            detail_parts = [f"<b style='color:#e2e8f0'>{esc(stype)}</b>"]
+            for k in ('format', 'pattern', 'enum', 'minimum', 'maximum', 'minLength', 'maxLength', 'default', 'example'):
+                if k in s:
+                    v = s[k]
+                    detail_parts.append(f"<span style='color:#64748b'>{k}:</span><span style='color:#fbbf24'>{esc(str(v))}</span>")
+            out.append(' &nbsp; '.join(detail_parts))
+        if 'description' in s and depth == 0:
+            out.append(f"<div style='color:#64748b;font-size:0.8rem;margin-top:2px;font-style:italic'>{esc(s['description'])}</div>")
+        return ''.join(out)
+
+    # ─── Header ───────────────────────────────────────────────────────────────
+    version = info.get('version', '')
+    oas_ver = spec.get('openapi', '')
+    regulation = spec.get('x-regulation', '')
+    reg_badge = f"<span style='background:#7c3aed;color:white;padding:2px 8px;border-radius:4px;font-size:0.75rem'>{esc(regulation)}</span>" if regulation else ""
+    server_url = servers[0].get('url', '') if servers else ''
+    server_desc = servers[0].get('description', '') if servers else ''
+
+    html = f"""
+<div style='font-family:Inter,sans-serif;color:#e2e8f0;padding:4px;line-height:1.6'>
+  <div style='background:linear-gradient(135deg,#1e1b4b,#312e81);border-radius:12px;padding:20px 24px;margin-bottom:20px'>
+    <div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>
+      <div>
+        <h2 style='margin:0;font-size:1.5rem;color:white'>{esc(info.get('title','Untitled API'))}</h2>
+        <div style='color:#a5b4fc;font-size:0.9rem;margin-top:4px'>{esc(info.get('description',''))}</div>
+      </div>
+      <div style='margin-left:auto;text-align:right'>
+        <span style='background:#4f46e5;color:white;padding:3px 10px;border-radius:6px;font-size:0.8rem;font-weight:600'>v{esc(version)}</span>
+        &nbsp;<span style='background:#0f172a;color:#94a3b8;padding:3px 10px;border-radius:6px;font-size:0.8rem'>OAS {esc(oas_ver)}</span>
+        {'&nbsp;' + reg_badge if reg_badge else ''}
+      </div>
+    </div>
+    {'<div style="margin-top:10px;color:#64748b;font-size:0.85rem">🌐 Server: <code style="color:#a78bfa">' + esc(server_url) + '</code>' + (f' &mdash; {esc(server_desc)}' if server_desc else '') + '</div>' if server_url else ''}
+  </div>"""
+
+    # ─── Contact / License ────────────────────────────────────────────────────
+    contact = info.get('contact', {})
+    license_info = info.get('license', {})
+    if contact or license_info:
+        html += "<div style='display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap'>"
+        if contact:
+            html += (f"<div style='background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:10px 14px;font-size:0.85rem'>"
+                     f"📧 <b style='color:#7dd3fc'>{esc(contact.get('name',''))}</b> &mdash; {esc(contact.get('email',''))}</div>")
+        if license_info:
+            html += (f"<div style='background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:10px 14px;font-size:0.85rem'>"
+                     f"⚖️ <span style='color:#94a3b8'>{esc(license_info.get('name',''))}</span></div>")
+        html += "</div>"
+
+    # ─── Security Schemes ────────────────────────────────────────────────────
+    if security_schemes:
+        html += "<div style='background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:14px 18px;margin-bottom:18px'>"
+        html += "<h4 style='margin:0 0 10px;color:#a78bfa'>🔒 Security Schemes</h4>"
+        for sname, sdef in security_schemes.items():
+            stype = sdef.get('type', '')
+            html += (f"<div style='margin-bottom:6px'><span style='color:#7dd3fc;font-weight:600'>{esc(sname)}</span> &nbsp;"
+                     f"<span style='background:#1e293b;padding:2px 8px;border-radius:4px;font-size:0.78rem;color:#94a3b8'>{esc(stype)}</span>"
+                     f" &nbsp; <span style='color:#64748b;font-size:0.83rem'>{esc(sdef.get('scheme',''))} {esc(sdef.get('bearerFormat',''))}</span></div>")
+        html += "</div>"
+
+    # ─── Endpoints ───────────────────────────────────────────────────────────
+    html += "<h3 style='color:#e2e8f0;border-bottom:1px solid #1e293b;padding-bottom:8px;margin-bottom:14px'>🛣️ Endpoints</h3>"
+
+    for path, path_item in paths.items():
+        for method, op in path_item.items():
+            if not isinstance(op, dict):
+                continue
+            bg, fg = METHOD_COLORS.get(method, ('#6b7280', '#0f172a'))
+            summary = op.get('summary', '')
+            op_desc = op.get('description', '')
+            op_tags = op.get('tags', [])
+            params = op.get('parameters', [])
+            req_body = op.get('requestBody', {})
+            responses = op.get('responses', {})
+            deprecated = op.get('deprecated', False)
+
+            dep_badge = "<span style='background:#ef4444;color:white;padding:1px 6px;border-radius:4px;font-size:0.7rem;margin-left:8px'>DEPRECATED</span>" if deprecated else ""
+
+            html += f"""<div style='border:1px solid #1e293b;border-radius:10px;margin-bottom:12px;overflow:hidden'>
+  <div style='display:flex;align-items:center;gap:12px;padding:12px 16px;background:#0d1117;cursor:pointer'>
+    <span style='background:{bg};color:{fg};font-weight:700;padding:3px 10px;border-radius:6px;font-size:0.8rem;text-transform:uppercase;min-width:52px;text-align:center;flex-shrink:0'>{method}</span>
+    <code style='color:#7dd3fc;font-size:0.9rem;flex:1'>{esc(path)}</code>
+    <span style='color:#e2e8f0;font-size:0.9rem'>{esc(summary)}</span>{dep_badge}"""
+
+            if op_tags:
+                for t in op_tags:
+                    html += f"<span style='background:#1e293b;color:#a5b4fc;padding:2px 8px;border-radius:4px;font-size:0.75rem;margin-left:4px'>{esc(t)}</span>"
+            html += "</div>"
+
+            body_parts = []
+            if op_desc:
+                body_parts.append(f"<div style='color:#94a3b8;font-size:0.85rem;margin-bottom:10px;font-style:italic'>{esc(op_desc)}</div>")
+
+            if params:
+                body_parts.append("<h5 style='margin:0 0 6px;color:#a5b4fc;font-size:0.85rem'>Parameters</h5>")
+                body_parts.append("<table style='width:100%;border-collapse:collapse;font-size:0.83rem'>")
+                body_parts.append("<tr style='color:#64748b;text-align:left'><th style='padding:4px 8px'>Name</th><th>In</th><th>Type</th><th>Required</th><th>Description</th></tr>")
+                for p in params:
+                    if not isinstance(p, dict): continue
+                    pschema = p.get('schema', {})
+                    req_cell = "<span style='color:#22c55e'>&#10003;</span>" if p.get('required') else "<span style='color:#64748b'>-</span>"
+                    body_parts.append(
+                        f"<tr style='border-top:1px solid #1e293b'>"
+                        f"<td style='padding:5px 8px;color:#7dd3fc;font-weight:600'>{esc(p.get('name',''))}</td>"
+                        f"<td style='color:#94a3b8'><code style='background:#0f172a;padding:1px 5px;border-radius:3px'>{esc(p.get('in',''))}</code></td>"
+                        f"<td style='color:#fbbf24'>{fmt_schema(pschema)}</td>"
+                        f"<td>{req_cell}</td>"
+                        f"<td style='color:#94a3b8;font-size:0.8rem'>{esc(p.get('description',''))}</td></tr>"
+                    )
+                body_parts.append("</table>")
+
+            if req_body:
+                body_parts.append("<h5 style='margin:10px 0 6px;color:#a5b4fc;font-size:0.85rem'>Request Body</h5>")
+                for media_type, media_obj in req_body.get('content', {}).items():
+                    schema = media_obj.get('schema', {})
+                    body_parts.append(f"<div style='background:#020617;border-radius:6px;padding:10px;font-size:0.82rem;font-family:monospace'>{fmt_schema(schema)}</div>")
+
+            if responses:
+                body_parts.append("<h5 style='margin:10px 0 6px;color:#a5b4fc;font-size:0.85rem'>Responses</h5>")
+                for code, resp in responses.items():
+                    if not isinstance(resp, dict): continue
+                    code_str = str(code)
+                    if code_str.startswith('2'):
+                        code_color = '#22c55e'
+                    elif code_str.startswith('4'):
+                        code_color = '#f59e0b'
+                    elif code_str.startswith('5'):
+                        code_color = '#ef4444'
+                    else:
+                        code_color = '#94a3b8'
+                    body_parts.append(
+                        f"<div style='display:flex;align-items:center;gap:10px;margin-bottom:4px'>"
+                        f"<span style='background:{code_color}22;color:{code_color};border:1px solid {code_color}44;padding:2px 10px;border-radius:5px;font-weight:700;font-size:0.82rem;min-width:44px;text-align:center'>{esc(code_str)}</span>"
+                        f"<span style='color:#94a3b8;font-size:0.85rem'>{esc(resp.get('description',''))}</span></div>"
+                    )
+
+            html += f"<div style='padding:12px 16px;background:#0a0f1a'>{''.join(body_parts)}</div>"
+            html += "</div>"
+
+    # ─── Schemas ─────────────────────────────────────────────────────────────
+    if schemas:
+        html += "<h3 style='color:#e2e8f0;border-bottom:1px solid #1e293b;padding-bottom:8px;margin:24px 0 14px'>🧩 Schemas</h3>"
+        for sname, sdef in schemas.items():
+            html += f"""
+<div id='schema-{esc(sname)}' style='border:1px solid #1e293b;border-radius:10px;margin-bottom:10px;overflow:hidden'>
+  <div style='background:#0d1117;padding:10px 16px;display:flex;justify-content:space-between;align-items:center'>
+    <span style='font-weight:700;color:#a78bfa;font-size:1rem'>{esc(sname)}</span>
+    <span style='color:#64748b;font-size:0.8rem;font-family:monospace'>{esc(sdef.get('type','object'))}</span>
+  </div>
+  <div style='padding:12px 16px;background:#0a0f1a;font-family:monospace;font-size:0.85rem'>{fmt_schema(sdef)}</div>
+</div>"""
+
+    html += "</div>"
+    return html
+
+def preview_docs(spec_text):
+    """Triggered by the Preview Docs button."""
+    return generate_docs_html(spec_text)
+
 def draw_fitness_chart(fitness_history):
     if not fitness_history:
         return None
@@ -1600,7 +1811,7 @@ def draw_fitness_chart(fitness_history):
         ax.annotate(f'{val}', xy=(i, val), xytext=(0, 10),
                     textcoords='offset points', ha='center',
                     fontsize=9, color='#c4b5fd', fontweight='600')
-    ax.set_title("📈 API Evolution — Fitness Over Generations",
+    ax.set_title("\U0001f4c8 API Evolution \u2014 Fitness Over Generations",
                  fontsize=13, fontweight='bold', color='#e2e8f0', pad=14)
     ax.set_xlabel("Generation"); ax.set_ylabel("Fitness Score")
     ax.grid(True, linestyle='--', alpha=0.4)
@@ -1630,8 +1841,8 @@ def evolve_ui(text_input, file_input, progress=gr.Progress(track_tqdm=True)):
             with open("openapi_starter.json", "r") as f:
                 starter_spec = json.load(f)
     except Exception as e:
-        err = f"### ❌ Error Loading Spec\n\n```\n{str(e)}\n```\n\nPlease check your JSON or YAML syntax."
-        yield err, None, None, ""
+        err = f"### \u274c Error Loading Spec\n\n```\n{str(e)}\n```\n\nPlease check your JSON or YAML syntax."
+        yield err, None, None, "", ""
         return
 
     config = {"configurable": {"thread_id": f"ui_{int(time.time())}"}}
@@ -1639,16 +1850,17 @@ def evolve_ui(text_input, file_input, progress=gr.Progress(track_tqdm=True)):
     max_gens = 4
 
     log = (
-        "## ⚙️ EvoContract Engine Starting\n\n"
+        "## \u2699\ufe0f EvoContract Engine Starting\n\n"
         "> Initialising multi-agent negotiation environment...\n\n"
         "| Agent | Role |\n| :--- | :--- |\n"
-        "| 🤖 Mutator | Proposes contract mutations |\n"
-        "| 🏗️ Provider | Backend feasibility review |\n"
-        "| 👤 Consumer | Developer experience review |\n"
-        "| ⚖️ Oracle | OpenAPI standards enforcer |\n\n"
+        "| \U0001f916 Mutator | Proposes contract mutations |\n"
+        "| \U0001f3d7\ufe0f Provider | Backend feasibility review |\n"
+        "| \U0001f464 Consumer | Developer experience review |\n"
+        "| \u2696\ufe0f Oracle | OpenAPI standards enforcer |\n\n"
         "---\n*Awaiting first generation...*"
     )
-    yield log, None, None, yaml.dump(starter_spec, default_flow_style=False, sort_keys=False)
+    init_spec_text = yaml.dump(starter_spec, default_flow_style=False, sort_keys=False)
+    yield log, None, None, init_spec_text, generate_docs_html(starter_spec)
 
     current_img = None
     export_path = os.path.abspath(os.path.join("exports", "evolved_openapi_latest.yaml"))
@@ -1669,25 +1881,27 @@ def evolve_ui(text_input, file_input, progress=gr.Progress(track_tqdm=True)):
             fitness = latest['fitness']
             patch_applied = latest['patch_applied'] != "None"
             debate = latest['debate_summary']
-            badge = "🟢" if fitness > 0 else ("🟡" if fitness == 0 else "🔴")
+            badge = "\U0001f7e2" if fitness > 0 else ("\U0001f7e1" if fitness == 0 else "\U0001f534")
 
+            result_msg = "✅ Patch applied — contract evolved." if patch_applied else "❌ Proposal rejected — spec unchanged."
             log += (
                 f"\n\n---\n\n## 🧬 Generation {gen} &nbsp;&nbsp; {badge} Fitness: `{fitness}`\n\n"
                 f"{debate}\n\n"
-                f"**Result:** {'✅ Patch applied — contract evolved.' if patch_applied else '❌ Proposal rejected — spec unchanged.'}\n"
+                f"**Result:** {result_msg}\n"
             )
 
             if fit_hist:
                 current_img = draw_fitness_chart(fit_hist)
 
-        yield log, current_img, export_path, spec_text
+        docs_html = generate_docs_html(current_spec)
+        yield log, current_img, export_path, spec_text, docs_html
 
     log += (
-        "\n\n---\n\n## 🏆 Evolution Complete!\n\n"
-        f"✅ **{max_gens} generations** evaluated and optimized.\n\n"
+        "\n\n---\n\n## \U0001f3c6 Evolution Complete!\n\n"
+        f"\u2705 **{max_gens} generations** evaluated and optimized.\n\n"
         "Download the final spec from **Step 5** below."
     )
-    yield log, current_img, export_path, spec_text
+    yield log, current_img, export_path, spec_text, generate_docs_html(current_spec)
 
 
 # ─── Gradio UI ────────────────────────────────────────────────────────────────
@@ -1751,6 +1965,10 @@ with gr.Blocks(
                     with gr.Tab("📄 Spec Preview (Live)"):
                         spec_preview = gr.Code(label="Current Spec", language="yaml",
                                                interactive=False, lines=26)
+                    with gr.Tab("📚 API Docs"):
+                        gr.Markdown("*Live rendered documentation — updates after each generation. Click **Preview Docs** to render without running evolution.*")
+                        preview_docs_btn = gr.Button("🔍 Preview Docs (current spec)", variant="secondary", size="sm")
+                        docs_out = gr.HTML(value="<p style='color:#64748b;padding:20px'>Load a preset and click Preview Docs, or run evolution to see documentation.</p>")
 
     with gr.Row(equal_height=False):
         with gr.Column(scale=3):
@@ -1766,8 +1984,9 @@ with gr.Blocks(
 
     load_btn.click(fn=load_preset, inputs=preset_dd, outputs=[text_input, upload_status])
     file_input.change(fn=validate_and_preview, inputs=file_input, outputs=[text_input, upload_status])
+    preview_docs_btn.click(fn=preview_docs, inputs=text_input, outputs=docs_out)
     start_btn.click(fn=evolve_ui, inputs=[text_input, file_input],
-                    outputs=[log_out, plot_out, download_btn, spec_preview])
+                    outputs=[log_out, plot_out, download_btn, spec_preview, docs_out])
 
 if __name__ == "__main__":
     demo.launch(server_name='127.0.0.1', server_port=7882, show_api=False)
