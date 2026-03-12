@@ -80,19 +80,49 @@ def extract_json(text: str) -> Dict:
     return {}
 
 def mutator_agent(current_spec: Dict) -> MutationProposal:
+    # Detect industry domain from the spec title to guide mutations
+    title = current_spec.get("info", {}).get("title", "")
+    domain_hint = ""
+    if any(k in title.lower() for k in ["patient", "health", "hospital", "fhir"]):
+        domain_hint = "This is a HEALTHCARE API. Prioritise HIPAA compliance, PHI protection, audit logging fields, and HL7 FHIR alignment."
+    elif any(k in title.lower() for k in ["bank", "transfer", "account", "payment"]):
+        domain_hint = "This is a BANKING/FINTECH API. Prioritise PCI-DSS compliance, ISO 20022, idempotency keys, transaction limits, and IFSC/SWIFT validation."
+    elif any(k in title.lower() for k in ["order", "cart", "product", "ecommerce", "shop"]):
+        domain_hint = "This is an E-COMMERCE API. Prioritise inventory race conditions, payment idempotency, SKU validation, and return/refund policies."
+    elif any(k in title.lower() for k in ["shipment", "fleet", "logistics", "tracking", "delivery"]):
+        domain_hint = "This is a LOGISTICS API. Prioritise AWB/tracking ID formats, weight/dimension validation, GPS coordinate formats, and SLA-driven service levels."
+    elif any(k in title.lower() for k in ["sensor", "iot", "device", "telemetry"]):
+        domain_hint = "This is an IoT API. Prioritise rate limiting, device provisioning security, timestamp precision, SI unit validation, and data quality flags."
+    elif any(k in title.lower() for k in ["employee", "hr", "payroll", "leave", "hrms"]):
+        domain_hint = "This is an HR API. Prioritise GDPR data minimisation, PAN/Aadhaar masking, audit trails, Indian labour law compliance, and role-based access."
+    elif any(k in title.lower() for k in ["citizen", "government", "grievance", "certificate"]):
+        domain_hint = "This is a GOVERNMENT API. Prioritise Aadhaar standards, MeitY guidelines, grievance SLA fields, document authenticity, and accessibility."
+    elif any(k in title.lower() for k in ["telecom", "subscriber", "msisdn", "plan"]):
+        domain_hint = "This is a TELECOM API. Prioritise E.164 phone number format, TM Forum Open API alignment, billing cycle accuracy, and roaming flags."
+    elif any(k in title.lower() for k in ["insurance", "policy", "claim", "premium"]):
+        domain_hint = "This is an INSURANCE API. Prioritise IRDAI compliance, claim deduplication, nominee validation, sum-insured limits, and document proof requirements."
+    elif any(k in title.lower() for k in ["saas", "workspace", "tenant", "billing", "webhook"]):
+        domain_hint = "This is a SaaS API. Prioritise multi-tenancy isolation, webhook signature verification, audit log completeness, RBAC clarity, and idempotency."
+
     prompt = ChatPromptTemplate.from_messages([
-        ("system", "You are the Mutator agent. Your goal is to evolve the OpenAPI schema towards better robustness, security, and clarity. "
-                   "Propose EXACTLY ONE meaningful structural change. "
-                   "Suggestions: \n"
-                   "- Add stricter validation (min/max, regex, format).\n"
-                   "- Toggle required fields for better data integrity.\n"
-                   "- Add descriptive 'example' and 'description' fields.\n"
-                   "- Refine security schemes or parameter constraints.\n"
-                   "Return ONLY a JSON object with 'rationale' (string) and 'patch' (JSON Patch object with 'op', 'path', 'value')."),
+        ("system",
+         f"You are the Mutator agent — an expert API architect evolving OpenAPI 3.0 specifications.\n\n"
+         f"{'DOMAIN CONTEXT: ' + domain_hint if domain_hint else ''}\n\n"
+         "Propose EXACTLY ONE high-value structural change that improves the spec. Choose from:\n"
+         "- Add strict validation (minLength/maxLength, minimum/maximum, pattern regex, format)\n"
+         "- Add missing 4xx/5xx error responses (401, 403, 404, 409, 422, 429)\n"
+         "- Add descriptive 'description' and 'example' fields to parameters or schemas\n"
+         "- Add 'required' fields to enforce data integrity\n"
+         "- Add or refine security scheme (OAuth2, apiKey, bearer JWT)\n"
+         "- Add pagination parameters (page, pageSize, cursor)\n"
+         "- Add rate-limiting or idempotency-key headers\n"
+         "- Refine enum values for more specific domain alignment\n\n"
+         "Return ONLY a JSON object with 'rationale' (string) and 'patch' (JSON Patch object with 'op', 'path', 'value')."),
         ("user", "Current Spec:\n{spec}\n\nProvide the mutation as a valid JSON patch.")
     ])
     chain = prompt | llm
     res = safe_invoke(chain, {"spec": json.dumps(current_spec, indent=2)})
+
     
     if res == "MOCK_FALLBACK":
         print("Using Mock Mutator Fallback")
